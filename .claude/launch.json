@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "finger-load-app",
+      "runtimeExecutable": "/Users/brage/Documents/Krimblokk_4 fingre/.claude/worktrees/practical-lumiere/app/.venv/bin/python",
+      "runtimeArgs": ["/Users/brage/Documents/Krimblokk_4 fingre/.claude/worktrees/practical-lumiere/app/main.py"],
+      "port": 0
+    }
+  ]
+}
