@@ -116,7 +116,7 @@ void handleSerial() {
     Serial.println(kg_per_count[idx], 10);
 
   } else if (cmd == 'p') {
-    // Print calibration debug info
+    // Print calibration debug info including live raw count
     for (int i = 0; i < NUM_CH; i++) {
       Serial.print("# ch");
       Serial.print(i + 1);
@@ -125,7 +125,14 @@ void handleSerial() {
       Serial.print(" kg_per_count=");
       Serial.print(kg_per_count[i], 10);
       Serial.print(" last_kg=");
-      Serial.println(last_kg[i], 4);
+      Serial.print(last_kg[i], 4);
+      if (scale[i].is_ready()) {
+        Serial.print(" raw=");
+        Serial.print(scale[i].read());
+      } else {
+        Serial.print(" raw=NOT_READY");
+      }
+      Serial.println();
     }
   }
 }
