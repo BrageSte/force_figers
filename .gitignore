@@ -1,0 +1,13 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+app/logs/
+
+# Arduino / build
+build/
+
+# macOS
+.DS_Store
