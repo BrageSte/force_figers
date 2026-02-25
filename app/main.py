@@ -66,10 +66,17 @@ class MainWindow(QMainWindow):
         self._logger = SessionLogger()
         self._right_hand = True  # True = Right, False = Left
         self._raw_mode = True
+        self._coarse_view = True
         self._raw_zero_offsets = [0.0, 0.0, 0.0, 0.0]
         self._last_sample_kg: list[float] | None = None
         self._kg_has_signal = False
         self._status_lines = collections.deque(maxlen=8)
+        self._workout_active = False
+        self._workout_started_s: float | None = None
+        self._workout_elapsed_s = 0.0
+        self._workout_lifts = 0
+        self._workout_best_peak_kg = 0.0
+        self._workout_last_peak_kg = 0.0
 
         # Rolling buffers: deques of floats
         self._time_buf = collections.deque(maxlen=MAX_SAMPLES)
@@ -79,6 +86,10 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._connect_signals()
+        self._workout_timer = QTimer(self)
+        self._workout_timer.setInterval(250)
+        self._workout_timer.timeout.connect(self._update_workout_clock)
+        self._refresh_workout_labels()
 
     # ── UI construction ──────────────────────────────────────────
 
@@ -186,6 +197,45 @@ class MainWindow(QMainWindow):
         self._session_indicator.setStyleSheet("color: #6c7086; font-size: 12px; font-weight: bold;")
         sg.addWidget(self._session_indicator, 7, 0, 1, 2)
 
+        # Workout section
+        sg_sep = QFrame()
+        sg_sep.setFrameShape(QFrame.HLine)
+        sg_sep.setStyleSheet("color: #45475a;")
+        sg.addWidget(sg_sep, 8, 0, 1, 2)
+
+        sg.addWidget(QLabel("Økt status:"), 9, 0)
+        self._workout_state_label = QLabel("IKKE STARTET")
+        self._workout_state_label.setStyleSheet("font-size: 14px; font-weight: bold; color: #89b4fa;")
+        sg.addWidget(self._workout_state_label, 9, 1)
+
+        sg.addWidget(QLabel("Økt tid:"), 10, 0)
+        self._workout_time_label = QLabel("00:00")
+        sg.addWidget(self._workout_time_label, 10, 1)
+
+        sg.addWidget(QLabel("Løft i økt:"), 11, 0)
+        self._workout_lifts_label = QLabel("0")
+        sg.addWidget(self._workout_lifts_label, 11, 1)
+
+        sg.addWidget(QLabel("Siste løft:"), 12, 0)
+        self._workout_last_label = QLabel("—")
+        sg.addWidget(self._workout_last_label, 12, 1)
+
+        sg.addWidget(QLabel("Beste løft:"), 13, 0)
+        self._workout_best_label = QLabel("—")
+        sg.addWidget(self._workout_best_label, 13, 1)
+
+        workout_btn_row = QWidget()
+        workout_btns = QHBoxLayout(workout_btn_row)
+        workout_btns.setContentsMargins(0, 0, 0, 0)
+        workout_btns.setSpacing(6)
+        self._workout_btn = QPushButton("Start Økt")
+        self._reset_workout_btn = QPushButton("Reset Økt")
+        self._workout_btn.setFixedWidth(95)
+        self._reset_workout_btn.setFixedWidth(95)
+        workout_btns.addWidget(self._workout_btn)
+        workout_btns.addWidget(self._reset_workout_btn)
+        sg.addWidget(workout_btn_row, 14, 0, 1, 2)
+
         mid.addWidget(stats_group, 2)
 
         # Live distribution panel (vertical bars)
@@ -197,6 +247,10 @@ class MainWindow(QMainWindow):
         self._live_total_value.setStyleSheet(f"font-size: 24px; font-weight: bold; color: {TOTAL_COLOR};")
         self._live_total_value.setAlignment(Qt.AlignCenter)
         lg.addWidget(self._live_total_value)
+        self._live_scale_label = QLabel("Skala topp: 100.0%")
+        self._live_scale_label.setStyleSheet("color: #6c7086; font-size: 11px;")
+        self._live_scale_label.setAlignment(Qt.AlignCenter)
+        lg.addWidget(self._live_scale_label)
 
         bars = QHBoxLayout()
         bars.setSpacing(10)
@@ -249,18 +303,20 @@ class MainWindow(QMainWindow):
         # ─ Graph ─
         self._plot_widget = pg.PlotWidget()
         self._plot_widget.setBackground(PANEL_BG)
-        self._plot_widget.showGrid(x=True, y=True, alpha=0.15)
+        self._plot_widget.showGrid(x=True, y=True, alpha=0.28)
         self._plot_widget.setLabel("left", "cnt")
         self._plot_widget.setLabel("bottom", "seconds")
         self._plot_widget.addLegend(offset=(10, 10))
         self._plot_widget.setMinimumHeight(220)
+        self._zero_line = pg.InfiniteLine(pos=0, angle=0, pen=pg.mkPen("#6c7086", width=1, style=Qt.DotLine))
+        self._plot_widget.addItem(self._zero_line)
 
         self._curves = []
         for i in range(4):
-            c = self._plot_widget.plot([], [], pen=pg.mkPen(FINGER_COLORS[i], width=2), name=FINGER_NAMES[i])
+            c = self._plot_widget.plot([], [], pen=pg.mkPen(FINGER_COLORS[i], width=2.5), name=FINGER_NAMES[i])
             self._curves.append(c)
         self._total_curve = self._plot_widget.plot(
-            [], [], pen=pg.mkPen(TOTAL_COLOR, width=2, style=Qt.DashLine), name="Total"
+            [], [], pen=pg.mkPen(TOTAL_COLOR, width=3, style=Qt.DashLine), name="Total"
         )
         root.addWidget(self._plot_widget)
 
@@ -268,12 +324,18 @@ class MainWindow(QMainWindow):
         btns = QHBoxLayout()
         self._tare_btn = QPushButton("Tare")
         self._mode_btn = QPushButton("Mode: RAW")
-        self._reset_btn = QPushButton("Reset Session")
+        self._precision_btn = QPushButton("Visning: 0.1")
+        self._new_lift_btn = QPushButton("Nytt Løft")
+        self._reset_btn = QPushButton("Reset Løft")
         self._tare_btn.setFixedWidth(100)
         self._mode_btn.setFixedWidth(110)
+        self._precision_btn.setFixedWidth(110)
+        self._new_lift_btn.setFixedWidth(100)
         self._reset_btn.setFixedWidth(120)
         btns.addWidget(self._tare_btn)
         btns.addWidget(self._mode_btn)
+        btns.addWidget(self._precision_btn)
+        btns.addWidget(self._new_lift_btn)
         btns.addWidget(self._reset_btn)
         btns.addStretch()
         root.addLayout(btns)
@@ -329,7 +391,11 @@ class MainWindow(QMainWindow):
         self._refresh_btn.clicked.connect(self._refresh_ports)
         self._tare_btn.clicked.connect(self._tare)
         self._mode_btn.clicked.connect(self._toggle_mode)
+        self._precision_btn.clicked.connect(self._toggle_precision)
+        self._new_lift_btn.clicked.connect(self._reset_session)
         self._reset_btn.clicked.connect(self._reset_session)
+        self._workout_btn.clicked.connect(self._toggle_workout)
+        self._reset_workout_btn.clicked.connect(self._reset_workout)
         self._calibrate_btn.clicked.connect(self._calibrate_selected_channel)
         self._read_factors_btn.clicked.connect(self._read_factors)
 
@@ -361,6 +427,8 @@ class MainWindow(QMainWindow):
     def _on_disconnect(self):
         self._connect_btn.setText("Connect")
         self._append_status("Disconnected from serial port.")
+        if self._workout_active:
+            self._stop_workout()
         # End session cleanly if active
         if self._session.is_active:
             self._logger.stop()
@@ -404,6 +472,11 @@ class MainWindow(QMainWindow):
             shown_kg = [shown_kg[i] - self._raw_zero_offsets[i] for i in range(4)]
         shown_total = sum(shown_kg)
 
+        display_kg = self._apply_display_smoothing(shown_kg)
+        display_total = self._apply_display_smoothing_value(shown_total)
+        plot_kg = display_kg if (not self._raw_mode and self._coarse_view) else shown_kg
+        plot_total = display_total if (not self._raw_mode and self._coarse_view) else shown_total
+
         # Buffer management
         if self._t0 is None:
             self._t0 = sample.wall_time_s
@@ -411,17 +484,17 @@ class MainWindow(QMainWindow):
         t = sample.wall_time_s - self._t0
         self._time_buf.append(t)
         for i in range(4):
-            self._kg_bufs[i].append(shown_kg[i])
-        self._total_buf.append(shown_total)
+            self._kg_bufs[i].append(plot_kg[i])
+        self._total_buf.append(plot_total)
 
         # Display order (channel index mapping for display)
         disp = self._display_order()
 
         # Update numeric readouts
         for vi, ci in enumerate(disp):
-            self._finger_values[vi].setText(self._fmt_value(shown_kg[ci]))
-        self._total_value.setText(self._fmt_value(shown_total))
-        self._update_live_distribution(shown_kg, disp, shown_total)
+            self._finger_values[vi].setText(self._fmt_value(display_kg[ci]))
+        self._total_value.setText(self._fmt_value(display_total))
+        self._update_live_distribution(display_kg, disp, display_total)
 
         if self._raw_mode:
             self._session_indicator.setText("RAW MODE")
@@ -453,19 +526,20 @@ class MainWindow(QMainWindow):
 
         if prev_state == State.ACTIVE and new_state == State.IDLE:
             self._logger.stop()
+            self._on_lift_completed(self._session.result.peak_total_kg)
             self._session_indicator.setText("IDLE")
             self._session_indicator.setStyleSheet("color: #6c7086; font-size: 12px; font-weight: bold;")
 
         # Update stats
         r = self._session.result
         if r.peak_total_kg > 0:
-            self._peak_label.setText(f"{r.peak_total_kg:.2f} kg")
+            self._peak_label.setText(f"{self._fmt_peak_value(r.peak_total_kg)} kg")
             self._ttp_label.setText(f"{r.time_to_peak_s:.2f} s")
             for vi, ci in enumerate(disp):
                 name = FINGER_NAMES[vi]
                 pct = r.peak_distribution_pct[ci]
                 kg = r.peak_finger_kg[ci]
-                self._dist_labels[vi].setText(f"{name}: {kg:.2f} kg  ({pct:.1f}%)")
+                self._dist_labels[vi].setText(f"{name}: {self._fmt_peak_value(kg)} kg  ({pct:.1f}%)")
 
         # Update graph
         self._update_graph(disp)
@@ -482,10 +556,21 @@ class MainWindow(QMainWindow):
         for vi, ci in enumerate(disp):
             y = np.array(self._kg_bufs[ci])[mask]
             self._curves[vi].setData(t_vis, y)
-            self._curves[vi].setPen(pg.mkPen(FINGER_COLORS[vi], width=2))
+            self._curves[vi].setPen(pg.mkPen(FINGER_COLORS[vi], width=2.5))
 
         total_vis = np.array(self._total_buf)[mask]
         self._total_curve.setData(t_vis, total_vis)
+        self._total_curve.setPen(pg.mkPen(TOTAL_COLOR, width=3, style=Qt.DashLine))
+
+        # Dynamic y-range for clearer plot readability
+        series = [np.array(self._kg_bufs[ci])[mask] for ci in disp]
+        series.append(total_vis)
+        y_min = min(float(np.min(s)) for s in series if s.size)
+        y_max = max(float(np.max(s)) for s in series if s.size)
+        min_span = 0.4 if not self._raw_mode else 500.0
+        span = max(y_max - y_min, min_span)
+        pad = span * 0.14
+        self._plot_widget.setYRange(y_min - pad, y_max + pad, padding=0)
 
     # ── Hand flipping ────────────────────────────────────────────
 
@@ -535,6 +620,8 @@ class MainWindow(QMainWindow):
             self._cal_status_label.setStyleSheet("color: #f38ba8; font-size: 12px; font-weight: bold;")
             return
         self._raw_mode = not self._raw_mode
+        if self._raw_mode and self._workout_active:
+            self._stop_workout()
         self._worker.send_command("m raw" if self._raw_mode else "m kg")
         self._mode_btn.setText("Mode: RAW" if self._raw_mode else "Mode: KG")
         unit = "cnt" if self._raw_mode else "kg"
@@ -547,6 +634,15 @@ class MainWindow(QMainWindow):
         self._plot_widget.setLabel("left", unit)
         self._append_status(f"sent: m {'raw' if self._raw_mode else 'kg'}")
         self._reset_session()
+
+    def _toggle_precision(self):
+        self._coarse_view = not self._coarse_view
+        if self._coarse_view:
+            self._precision_btn.setText("Visning: 0.1")
+            self._append_status("display: coarse (0.1 kg)")
+        else:
+            self._precision_btn.setText("Visning: 0.001")
+            self._append_status("display: fine (0.001 kg)")
 
     def _calibrate_selected_channel(self):
         if not self._worker.is_connected:
@@ -574,7 +670,24 @@ class MainWindow(QMainWindow):
     def _fmt_value(self, value: float) -> str:
         if self._raw_mode:
             return f"{value:.0f}"
+        if self._coarse_view:
+            return f"{value:.1f}"
         return f"{value:.3f}"
+
+    def _fmt_peak_value(self, value: float) -> str:
+        if self._coarse_view:
+            return f"{value:.1f}"
+        return f"{value:.2f}"
+
+    def _apply_display_smoothing(self, values: list[float]) -> list[float]:
+        if self._raw_mode or not self._coarse_view:
+            return list(values)
+        return [round(v, 1) for v in values]
+
+    def _apply_display_smoothing_value(self, value: float) -> float:
+        if self._raw_mode or not self._coarse_view:
+            return value
+        return round(value, 1)
 
     def _update_live_distribution(self, shown_kg: list[float], disp: list[int], shown_total: float):
         unit = "cnt" if self._raw_mode else "kg"
@@ -584,14 +697,100 @@ class MainWindow(QMainWindow):
         total_abs = sum(vals)
         if total_abs < 1e-9:
             for i in range(4):
+                self._live_bars[i].setRange(0, 1000)
                 self._live_bars[i].setValue(0)
                 self._live_pct_labels[i].setText("0.0%")
+            self._live_scale_label.setText("Skala topp: 100.0%")
             return
 
-        for i, v in enumerate(vals):
-            pct = (v / total_abs) * 100.0
-            self._live_bars[i].setValue(max(0, min(100, int(round(pct)))))
+        pcts = [(v / total_abs) * 100.0 for v in vals]
+        max_pct = max(pcts)
+        dynamic_top = max(5.0, min(100.0, max_pct * 1.1))
+        scale = max(1, int(round(dynamic_top * 10)))
+        self._live_scale_label.setText(f"Skala topp: {dynamic_top:.1f}%")
+
+        for i, pct in enumerate(pcts):
+            self._live_bars[i].setRange(0, scale)
+            self._live_bars[i].setValue(max(0, min(scale, int(round(pct * 10)))))
             self._live_pct_labels[i].setText(f"{pct:.1f}%")
+
+    def _toggle_workout(self):
+        if self._raw_mode:
+            self._cal_status_label.setText("Bytt til KG mode for å starte økt.")
+            self._cal_status_label.setStyleSheet("color: #f9e2af; font-size: 12px; font-weight: bold;")
+            return
+        if self._workout_active:
+            self._stop_workout()
+            return
+        self._workout_active = True
+        self._workout_started_s = time.monotonic()
+        self._workout_btn.setText("Stopp Økt")
+        self._workout_state_label.setText("AKTIV")
+        self._workout_state_label.setStyleSheet("font-size: 14px; font-weight: bold; color: #a6e3a1;")
+        self._workout_timer.start()
+        self._append_status("workout: started")
+        self._update_workout_clock()
+
+    def _stop_workout(self):
+        if not self._workout_active:
+            return
+        if self._workout_started_s is not None:
+            self._workout_elapsed_s += max(0.0, time.monotonic() - self._workout_started_s)
+        self._workout_active = False
+        self._workout_started_s = None
+        self._workout_timer.stop()
+        self._workout_btn.setText("Start Økt")
+        self._workout_state_label.setText("STOPPET")
+        self._workout_state_label.setStyleSheet("font-size: 14px; font-weight: bold; color: #f9e2af;")
+        self._append_status("workout: stopped")
+        self._update_workout_clock()
+
+    def _reset_workout(self):
+        self._stop_workout()
+        self._workout_elapsed_s = 0.0
+        self._workout_lifts = 0
+        self._workout_best_peak_kg = 0.0
+        self._workout_last_peak_kg = 0.0
+        self._workout_state_label.setText("IKKE STARTET")
+        self._workout_state_label.setStyleSheet("font-size: 14px; font-weight: bold; color: #89b4fa;")
+        self._append_status("workout: reset")
+        self._refresh_workout_labels()
+
+    def _on_lift_completed(self, peak_kg: float):
+        if not self._workout_active:
+            return
+        self._workout_lifts += 1
+        self._workout_last_peak_kg = peak_kg
+        self._workout_best_peak_kg = max(self._workout_best_peak_kg, peak_kg)
+        self._refresh_workout_labels()
+
+    def _current_workout_elapsed(self) -> float:
+        elapsed = self._workout_elapsed_s
+        if self._workout_active and self._workout_started_s is not None:
+            elapsed += max(0.0, time.monotonic() - self._workout_started_s)
+        return elapsed
+
+    def _update_workout_clock(self):
+        elapsed_s = int(self._current_workout_elapsed())
+        h = elapsed_s // 3600
+        m = (elapsed_s % 3600) // 60
+        s = elapsed_s % 60
+        if h > 0:
+            self._workout_time_label.setText(f"{h:02d}:{m:02d}:{s:02d}")
+        else:
+            self._workout_time_label.setText(f"{m:02d}:{s:02d}")
+
+    def _refresh_workout_labels(self):
+        self._workout_lifts_label.setText(str(self._workout_lifts))
+        if self._workout_last_peak_kg > 0:
+            self._workout_last_label.setText(f"{self._fmt_peak_value(self._workout_last_peak_kg)} kg")
+        else:
+            self._workout_last_label.setText("—")
+        if self._workout_best_peak_kg > 0:
+            self._workout_best_label.setText(f"{self._fmt_peak_value(self._workout_best_peak_kg)} kg")
+        else:
+            self._workout_best_label.setText("—")
+        self._update_workout_clock()
 
     def _reset_session(self):
         self._session.reset()
@@ -611,13 +810,16 @@ class MainWindow(QMainWindow):
             c.setData([], [])
         self._total_curve.setData([], [])
         self._live_total_value.setText(f"0 {'cnt' if self._raw_mode else 'kg'}")
+        self._live_scale_label.setText("Skala topp: 100.0%")
         for i in range(4):
+            self._live_bars[i].setRange(0, 1000)
             self._live_bars[i].setValue(0)
             self._live_pct_labels[i].setText("0.0%")
 
     # ── Cleanup ──────────────────────────────────────────────────
 
     def closeEvent(self, event):
+        self._stop_workout()
         self._worker.stop()
         self._logger.stop()
         event.accept()
@@ -626,6 +828,7 @@ class MainWindow(QMainWindow):
 # ── Entry point ──────────────────────────────────────────────────
 
 def main():
+    pg.setConfigOptions(antialias=True)
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     win = MainWindow()

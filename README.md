@@ -30,7 +30,7 @@ cd app
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-python main.py
+./run_app.sh
 ```
 
 ## Calibration
@@ -56,10 +56,12 @@ Calibration factors are saved to EEPROM and persist across reboots. Tare offsets
 3. Press **Tare** with no load on the sensors.
 4. Default mode is **RAW** (`cnt`) to verify sensor signal quickly before calibration.
 5. Press **Mode: RAW/KG** to switch units. In RAW mode, session stats/logging are disabled.
-6. In KG mode, a session starts automatically when total force ≥ 1.00 kg.
-7. The session auto-stops when total force drops below 0.50 kg for 300 ms.
-8. Stats update: peak total, time to peak, and per-finger distribution at peak.
-9. Press **Reset Session** to clear stats and graph for a new attempt.
+6. Press **Visning: 0.1 / 0.001** to switch between cleaner rounded readout (0.1 kg) and fine precision.
+7. In KG mode, a single lift starts automatically when total force ≥ 1.00 kg.
+8. The lift auto-stops when total force drops below 0.50 kg for 300 ms.
+9. Use **Nytt Løft** / **Reset Løft** for one-by-one attempts.
+10. Use **Start Økt / Stopp Økt** to track a whole workout (number of lifts + best/siste lift).
+11. Live Distribution bars use dynamic scale so the highest finger is close to the top for easier comparison.
 
 ## CSV Logging
 
