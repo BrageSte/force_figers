@@ -20,7 +20,8 @@ Each HX711 module connects its **DOUT** and **SCK** to the pins above. Power the
 3. Select board: **Arduino UNO**, select the correct port.
 4. Upload.
 
-The firmware streams CSV at 115200 baud: `ms,kg1,kg2,kg3,kg4`
+The firmware streams CSV at 115200 baud: `ms,v1,v2,v3,v4`
+where values are either raw counts (`RAW` mode) or kilograms (`KG` mode).
 
 ## Desktop App Setup (macOS)
 
@@ -36,15 +37,15 @@ python main.py
 
 Calibrate each channel individually using a known weight:
 
-1. **Tare** — remove all load from the sensors, then send `t` (or press the Tare button in the app).
-2. **Apply known load** — hang a known mass (e.g. 5.00 kg) on the channel you want to calibrate.
-3. **Calibrate** — in a serial terminal (or Arduino Serial Monitor at 115200), send:
-   ```
-   c 1 5.00
-   ```
-   Replace `1` with the channel number (1–4) and `5.00` with the actual mass in kg.
-4. **Verify** — send `p` to print all calibration factors and confirm the value looks sane.
-5. Repeat for each channel.
+1. Set app to **Mode: KG**.
+2. **Tare** — remove all load from the sensors, then press **Tare**.
+3. **Apply known load** — hang a known mass (e.g. 5.00 kg) on the channel you want to calibrate.
+4. In **Calibration (KG)** panel:
+   - Select channel (1–4)
+   - Set known load in kg
+   - Press **Calibrate Channel**
+5. Press **Read Factors** to fetch calibration values and verify they look sane.
+6. Repeat for each channel.
 
 Calibration factors are saved to EEPROM and persist across reboots. Tare offsets are runtime-only.
 
@@ -53,10 +54,12 @@ Calibration factors are saved to EEPROM and persist across reboots. Tare offsets
 1. Launch the app and select your serial port, then click **Connect**.
 2. Choose **Right** or **Left** hand (Left flips the display order so Index is always the innermost finger).
 3. Press **Tare** with no load on the sensors.
-4. Pull on the sensors. A session starts automatically when total force ≥ 1.00 kg.
-5. The session auto-stops when total force drops below 0.50 kg for 300 ms.
-6. Stats update: peak total, time to peak, and per-finger distribution at peak.
-7. Press **Reset Session** to clear stats and graph for a new attempt.
+4. Default mode is **RAW** (`cnt`) to verify sensor signal quickly before calibration.
+5. Press **Mode: RAW/KG** to switch units. In RAW mode, session stats/logging are disabled.
+6. In KG mode, a session starts automatically when total force ≥ 1.00 kg.
+7. The session auto-stops when total force drops below 0.50 kg for 300 ms.
+8. Stats update: peak total, time to peak, and per-finger distribution at peak.
+9. Press **Reset Session** to clear stats and graph for a new attempt.
 
 ## CSV Logging
 
@@ -79,8 +82,10 @@ ms,kg1,kg2,kg3,kg4,total
 | `t` | Tare all channels (zero offsets) |
 | `c <ch> <kg>` | Calibrate channel 1–4 with known mass |
 | `p` | Print calibration debug info |
+| `m raw` | Stream raw counts (delta from tare) |
+| `m kg` | Stream calibrated kilograms |
 
-Lines starting with `#` are debug/status messages from firmware (ignored by the app parser).
+Lines starting with `#` are firmware status/debug messages and are now shown in the app calibration log.
 
 ## Troubleshooting
 

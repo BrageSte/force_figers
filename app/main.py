@@ -9,7 +9,8 @@ import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QComboBox, QPushButton, QGroupBox, QGridLayout, QFrame,
+    QLabel, QComboBox, QPushButton, QGroupBox, QGridLayout, QFrame, QProgressBar,
+    QDoubleSpinBox,
 )
 import serial.tools.list_ports
 
@@ -64,6 +65,11 @@ class MainWindow(QMainWindow):
         self._session = SessionTracker()
         self._logger = SessionLogger()
         self._right_hand = True  # True = Right, False = Left
+        self._raw_mode = True
+        self._raw_zero_offsets = [0.0, 0.0, 0.0, 0.0]
+        self._last_sample_kg: list[float] | None = None
+        self._kg_has_signal = False
+        self._status_lines = collections.deque(maxlen=8)
 
         # Rolling buffers: deques of floats
         self._time_buf = collections.deque(maxlen=MAX_SAMPLES)
@@ -114,7 +120,7 @@ class MainWindow(QMainWindow):
         top.addStretch()
         root.addLayout(top)
 
-        # ─ Middle: readouts + stats side by side ─
+        # ─ Middle: readouts + stats + live distribution ─
         mid = QHBoxLayout()
 
         # Finger readouts
@@ -122,19 +128,21 @@ class MainWindow(QMainWindow):
         rg = QGridLayout(readout_group)
         self._finger_labels: list[QLabel] = []
         self._finger_values: list[QLabel] = []
+        self._finger_units: list[QLabel] = []
         for i in range(4):
             name_lbl = QLabel(FINGER_NAMES[i])
             name_lbl.setStyleSheet(f"color: {FINGER_COLORS[i]}; font-size: 13px;")
             val_lbl = QLabel("0.000")
             val_lbl.setStyleSheet(f"font-size: 22px; font-weight: bold; color: {FINGER_COLORS[i]};")
             val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            unit = QLabel("kg")
+            unit = QLabel("cnt")
             unit.setStyleSheet("font-size: 11px; color: #6c7086;")
             rg.addWidget(name_lbl, i, 0)
             rg.addWidget(val_lbl, i, 1)
             rg.addWidget(unit, i, 2)
             self._finger_labels.append(name_lbl)
             self._finger_values.append(val_lbl)
+            self._finger_units.append(unit)
 
         # Total row
         sep = QFrame()
@@ -146,8 +154,10 @@ class MainWindow(QMainWindow):
         self._total_value.setStyleSheet(f"font-size: 24px; font-weight: bold; color: {TOTAL_COLOR};")
         self._total_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         rg.addWidget(self._total_value, 5, 1)
-        rg.addWidget(QLabel("kg"), 5, 2)
-        mid.addWidget(readout_group)
+        self._total_unit = QLabel("cnt")
+        self._total_unit.setStyleSheet("font-size: 11px; color: #6c7086;")
+        rg.addWidget(self._total_unit, 5, 2)
+        mid.addWidget(readout_group, 3)
 
         # Stats panel
         stats_group = QGroupBox("Session Stats")
@@ -176,14 +186,71 @@ class MainWindow(QMainWindow):
         self._session_indicator.setStyleSheet("color: #6c7086; font-size: 12px; font-weight: bold;")
         sg.addWidget(self._session_indicator, 7, 0, 1, 2)
 
-        mid.addWidget(stats_group)
+        mid.addWidget(stats_group, 2)
+
+        # Live distribution panel (vertical bars)
+        live_group = QGroupBox("Live Distribution")
+        lg = QVBoxLayout(live_group)
+        lg.setSpacing(8)
+
+        self._live_total_value = QLabel("0 cnt")
+        self._live_total_value.setStyleSheet(f"font-size: 24px; font-weight: bold; color: {TOTAL_COLOR};")
+        self._live_total_value.setAlignment(Qt.AlignCenter)
+        lg.addWidget(self._live_total_value)
+
+        bars = QHBoxLayout()
+        bars.setSpacing(10)
+        self._live_pct_labels: list[QLabel] = []
+        self._live_bar_labels: list[QLabel] = []
+        self._live_bars: list[QProgressBar] = []
+
+        for i in range(4):
+            col = QVBoxLayout()
+            col.setSpacing(4)
+
+            pct_lbl = QLabel("0.0%")
+            pct_lbl.setAlignment(Qt.AlignCenter)
+            pct_lbl.setStyleSheet(f"color: {FINGER_COLORS[i]}; font-size: 13px; font-weight: bold;")
+            col.addWidget(pct_lbl)
+
+            bar = QProgressBar()
+            bar.setRange(0, 100)
+            bar.setValue(0)
+            bar.setOrientation(Qt.Vertical)
+            bar.setTextVisible(False)
+            bar.setMinimumHeight(140)
+            bar.setStyleSheet(f"""
+                QProgressBar {{
+                    border: 1px solid #45475a;
+                    border-radius: 4px;
+                    background: #1f2235;
+                }}
+                QProgressBar::chunk {{
+                    background: {FINGER_COLORS[i]};
+                    border-radius: 3px;
+                }}
+            """)
+            col.addWidget(bar, 1)
+
+            name_lbl = QLabel(FINGER_NAMES[i])
+            name_lbl.setAlignment(Qt.AlignCenter)
+            name_lbl.setStyleSheet(f"color: {FINGER_COLORS[i]}; font-size: 12px;")
+            col.addWidget(name_lbl)
+
+            self._live_pct_labels.append(pct_lbl)
+            self._live_bar_labels.append(name_lbl)
+            self._live_bars.append(bar)
+            bars.addLayout(col)
+
+        lg.addLayout(bars)
+        mid.addWidget(live_group, 2)
         root.addLayout(mid)
 
         # ─ Graph ─
         self._plot_widget = pg.PlotWidget()
         self._plot_widget.setBackground(PANEL_BG)
         self._plot_widget.showGrid(x=True, y=True, alpha=0.15)
-        self._plot_widget.setLabel("left", "kg")
+        self._plot_widget.setLabel("left", "cnt")
         self._plot_widget.setLabel("bottom", "seconds")
         self._plot_widget.addLegend(offset=(10, 10))
         self._plot_widget.setMinimumHeight(220)
@@ -200,24 +267,71 @@ class MainWindow(QMainWindow):
         # ─ Bottom buttons ─
         btns = QHBoxLayout()
         self._tare_btn = QPushButton("Tare")
+        self._mode_btn = QPushButton("Mode: RAW")
         self._reset_btn = QPushButton("Reset Session")
         self._tare_btn.setFixedWidth(100)
+        self._mode_btn.setFixedWidth(110)
         self._reset_btn.setFixedWidth(120)
         btns.addWidget(self._tare_btn)
+        btns.addWidget(self._mode_btn)
         btns.addWidget(self._reset_btn)
         btns.addStretch()
         root.addLayout(btns)
+
+        # ─ Calibration controls (UI replacement for serial terminal) ─
+        cal_group = QGroupBox("Calibration (KG)")
+        cg = QGridLayout(cal_group)
+
+        cg.addWidget(QLabel("Channel:"), 0, 0)
+        self._cal_channel_combo = QComboBox()
+        self._cal_channel_combo.addItems([
+            "1 - Index", "2 - Middle", "3 - Ring", "4 - Pinky"
+        ])
+        self._cal_channel_combo.setFixedWidth(130)
+        cg.addWidget(self._cal_channel_combo, 0, 1)
+
+        cg.addWidget(QLabel("Known load (kg):"), 0, 2)
+        self._cal_known_spin = QDoubleSpinBox()
+        self._cal_known_spin.setDecimals(3)
+        self._cal_known_spin.setRange(0.001, 200.0)
+        self._cal_known_spin.setSingleStep(0.1)
+        self._cal_known_spin.setValue(5.0)
+        self._cal_known_spin.setFixedWidth(100)
+        cg.addWidget(self._cal_known_spin, 0, 3)
+
+        self._calibrate_btn = QPushButton("Calibrate Channel")
+        self._calibrate_btn.setFixedWidth(150)
+        cg.addWidget(self._calibrate_btn, 0, 4)
+
+        self._read_factors_btn = QPushButton("Read Factors")
+        self._read_factors_btn.setFixedWidth(110)
+        cg.addWidget(self._read_factors_btn, 0, 5)
+
+        self._cal_status_label = QLabel("Workflow: Tare -> apply known load -> Calibrate Channel.")
+        self._cal_status_label.setStyleSheet("color: #bac2de; font-size: 12px;")
+        cg.addWidget(self._cal_status_label, 1, 0, 1, 6)
+
+        self._cal_log_label = QLabel("No firmware messages yet.")
+        self._cal_log_label.setWordWrap(True)
+        self._cal_log_label.setStyleSheet("color: #6c7086; font-size: 11px;")
+        cg.addWidget(self._cal_log_label, 2, 0, 1, 6)
+
+        root.addWidget(cal_group)
 
     # ── Signals ──────────────────────────────────────────────────
 
     def _connect_signals(self):
         self._worker.sample_received.connect(self._on_sample)
+        self._worker.status_received.connect(self._on_status)
         self._worker.connection_lost.connect(self._on_disconnect)
         self._hand_combo.currentIndexChanged.connect(self._on_hand_changed)
         self._connect_btn.clicked.connect(self._toggle_connection)
         self._refresh_btn.clicked.connect(self._refresh_ports)
         self._tare_btn.clicked.connect(self._tare)
+        self._mode_btn.clicked.connect(self._toggle_mode)
         self._reset_btn.clicked.connect(self._reset_session)
+        self._calibrate_btn.clicked.connect(self._calibrate_selected_channel)
+        self._read_factors_btn.clicked.connect(self._read_factors)
 
     # ── Serial connect / disconnect ──────────────────────────────
 
@@ -239,21 +353,57 @@ class MainWindow(QMainWindow):
             try:
                 self._worker.connect_port(port, baud)
                 self._worker.start()
+                self._worker.send_command("m raw" if self._raw_mode else "m kg")
                 self._connect_btn.setText("Disconnect")
             except ConnectionError as e:
                 self._connect_btn.setText("Connect")
 
     def _on_disconnect(self):
         self._connect_btn.setText("Connect")
+        self._append_status("Disconnected from serial port.")
         # End session cleanly if active
         if self._session.is_active:
             self._logger.stop()
             self._session_indicator.setText("IDLE (disconnected)")
             self._session_indicator.setStyleSheet("color: #f38ba8; font-size: 12px; font-weight: bold;")
 
+    def _on_status(self, msg: str):
+        self._append_status(msg)
+        if msg.startswith("err:"):
+            self._cal_status_label.setText(f"Calibration error: {msg}")
+            self._cal_status_label.setStyleSheet("color: #f38ba8; font-size: 12px; font-weight: bold;")
+            return
+        if msg.startswith("cal ch"):
+            self._cal_status_label.setText(f"Saved: {msg}")
+            self._cal_status_label.setStyleSheet("color: #a6e3a1; font-size: 12px; font-weight: bold;")
+            self._kg_has_signal = False
+            return
+        if msg.startswith("tare ok"):
+            self._cal_status_label.setText("Tare complete. Apply known load, then press Calibrate Channel.")
+            self._cal_status_label.setStyleSheet("color: #89b4fa; font-size: 12px; font-weight: bold;")
+            return
+        if msg.startswith("mode"):
+            self._cal_status_label.setText(f"Firmware {msg}")
+            self._cal_status_label.setStyleSheet("color: #f9e2af; font-size: 12px; font-weight: bold;")
+            return
+        if msg.startswith("warn:"):
+            self._cal_status_label.setText(f"Firmware warning: {msg}")
+            self._cal_status_label.setStyleSheet("color: #f9e2af; font-size: 12px; font-weight: bold;")
+            return
+
+    def _append_status(self, msg: str):
+        self._status_lines.append(msg)
+        self._cal_log_label.setText("\n".join(self._status_lines))
+
     # ── Data pipeline ────────────────────────────────────────────
 
     def _on_sample(self, sample: Sample):
+        self._last_sample_kg = list(sample.kg)
+        shown_kg = list(sample.kg)
+        if self._raw_mode:
+            shown_kg = [shown_kg[i] - self._raw_zero_offsets[i] for i in range(4)]
+        shown_total = sum(shown_kg)
+
         # Buffer management
         if self._t0 is None:
             self._t0 = sample.wall_time_s
@@ -261,20 +411,37 @@ class MainWindow(QMainWindow):
         t = sample.wall_time_s - self._t0
         self._time_buf.append(t)
         for i in range(4):
-            self._kg_bufs[i].append(sample.kg[i])
-        self._total_buf.append(sample.total)
+            self._kg_bufs[i].append(shown_kg[i])
+        self._total_buf.append(shown_total)
 
         # Display order (channel index mapping for display)
         disp = self._display_order()
 
         # Update numeric readouts
         for vi, ci in enumerate(disp):
-            self._finger_values[vi].setText(f"{sample.kg[ci]:.3f}")
-        self._total_value.setText(f"{sample.total:.3f}")
+            self._finger_values[vi].setText(self._fmt_value(shown_kg[ci]))
+        self._total_value.setText(self._fmt_value(shown_total))
+        self._update_live_distribution(shown_kg, disp, shown_total)
+
+        if self._raw_mode:
+            self._session_indicator.setText("RAW MODE")
+            self._session_indicator.setStyleSheet("color: #f9e2af; font-size: 12px; font-weight: bold;")
+            self._update_graph(disp)
+            return
+
+        if not self._kg_has_signal:
+            self._kg_has_signal = any(abs(v) > 0.002 for v in sample.kg)
+        if not self._kg_has_signal:
+            self._session_indicator.setText("KG MODE (kalibrer med c <ch> <kg>)")
+            self._session_indicator.setStyleSheet("color: #f9e2af; font-size: 12px; font-weight: bold;")
 
         # Session tracking (always in channel order, not display order)
         prev_state = self._session.state
         new_state = self._session.update(sample.ms, sample.kg, sample.total)
+
+        if self._kg_has_signal and prev_state == State.IDLE and new_state == State.IDLE:
+            self._session_indicator.setText("IDLE")
+            self._session_indicator.setStyleSheet("color: #6c7086; font-size: 12px; font-weight: bold;")
 
         if prev_state == State.IDLE and new_state == State.ACTIVE:
             self._logger.start()
@@ -338,6 +505,10 @@ class MainWindow(QMainWindow):
             self._finger_values[vi].setStyleSheet(
                 f"font-size: 22px; font-weight: bold; color: {FINGER_COLORS[vi]};"
             )
+            self._live_bar_labels[vi].setText(FINGER_NAMES[vi])
+            self._live_pct_labels[vi].setStyleSheet(
+                f"color: {FINGER_COLORS[vi]}; font-size: 13px; font-weight: bold;"
+            )
         # Re-label legend
         for vi in range(4):
             self._curves[vi].opts["name"] = FINGER_NAMES[vi]
@@ -349,7 +520,78 @@ class MainWindow(QMainWindow):
     # ── Buttons ──────────────────────────────────────────────────
 
     def _tare(self):
+        if not self._worker.is_connected:
+            self._cal_status_label.setText("Not connected: connect serial port first.")
+            self._cal_status_label.setStyleSheet("color: #f38ba8; font-size: 12px; font-weight: bold;")
+            return
+        if self._raw_mode and self._last_sample_kg is not None:
+            self._raw_zero_offsets = list(self._last_sample_kg)
         self._worker.send_command("t")
+        self._append_status("sent: t")
+
+    def _toggle_mode(self):
+        if not self._worker.is_connected:
+            self._cal_status_label.setText("Not connected: connect serial port first.")
+            self._cal_status_label.setStyleSheet("color: #f38ba8; font-size: 12px; font-weight: bold;")
+            return
+        self._raw_mode = not self._raw_mode
+        self._worker.send_command("m raw" if self._raw_mode else "m kg")
+        self._mode_btn.setText("Mode: RAW" if self._raw_mode else "Mode: KG")
+        unit = "cnt" if self._raw_mode else "kg"
+        self._kg_has_signal = False
+        if self._raw_mode:
+            self._raw_zero_offsets = [0.0, 0.0, 0.0, 0.0]
+        for u in self._finger_units:
+            u.setText(unit)
+        self._total_unit.setText(unit)
+        self._plot_widget.setLabel("left", unit)
+        self._append_status(f"sent: m {'raw' if self._raw_mode else 'kg'}")
+        self._reset_session()
+
+    def _calibrate_selected_channel(self):
+        if not self._worker.is_connected:
+            self._cal_status_label.setText("Not connected: connect serial port first.")
+            self._cal_status_label.setStyleSheet("color: #f38ba8; font-size: 12px; font-weight: bold;")
+            return
+        ch = self._cal_channel_combo.currentIndex() + 1
+        known = self._cal_known_spin.value()
+        cmd = f"c {ch} {known:.3f}"
+        self._worker.send_command(cmd)
+        self._append_status(f"sent: {cmd}")
+        self._cal_status_label.setText(
+            f"Calibrating channel {ch} with {known:.3f} kg... check firmware response below."
+        )
+        self._cal_status_label.setStyleSheet("color: #89b4fa; font-size: 12px; font-weight: bold;")
+
+    def _read_factors(self):
+        if not self._worker.is_connected:
+            self._cal_status_label.setText("Not connected: connect serial port first.")
+            self._cal_status_label.setStyleSheet("color: #f38ba8; font-size: 12px; font-weight: bold;")
+            return
+        self._worker.send_command("p")
+        self._append_status("sent: p")
+
+    def _fmt_value(self, value: float) -> str:
+        if self._raw_mode:
+            return f"{value:.0f}"
+        return f"{value:.3f}"
+
+    def _update_live_distribution(self, shown_kg: list[float], disp: list[int], shown_total: float):
+        unit = "cnt" if self._raw_mode else "kg"
+        self._live_total_value.setText(f"{self._fmt_value(shown_total)} {unit}")
+
+        vals = [abs(shown_kg[ci]) for ci in disp]
+        total_abs = sum(vals)
+        if total_abs < 1e-9:
+            for i in range(4):
+                self._live_bars[i].setValue(0)
+                self._live_pct_labels[i].setText("0.0%")
+            return
+
+        for i, v in enumerate(vals):
+            pct = (v / total_abs) * 100.0
+            self._live_bars[i].setValue(max(0, min(100, int(round(pct)))))
+            self._live_pct_labels[i].setText(f"{pct:.1f}%")
 
     def _reset_session(self):
         self._session.reset()
@@ -368,6 +610,10 @@ class MainWindow(QMainWindow):
         for c in self._curves:
             c.setData([], [])
         self._total_curve.setData([], [])
+        self._live_total_value.setText(f"0 {'cnt' if self._raw_mode else 'kg'}")
+        for i in range(4):
+            self._live_bars[i].setValue(0)
+            self._live_pct_labels[i].setText("0.0%")
 
     # ── Cleanup ──────────────────────────────────────────────────
 

@@ -22,6 +22,7 @@ class SerialWorker(QThread):
     """Reads serial CSV lines and emits parsed Sample objects."""
 
     sample_received = Signal(object)  # emits Sample
+    status_received = Signal(str)     # emits firmware status/debug lines (without '#')
     connection_lost = Signal()
     error_occurred = Signal(str)
 
@@ -76,6 +77,9 @@ class SerialWorker(QThread):
                 if not raw:
                     continue
                 line = raw.decode("ascii", errors="ignore").strip()
+                if line.startswith("#"):
+                    self.status_received.emit(line[1:].strip())
+                    continue
                 sample = self._parse_line(line)
                 if sample:
                     self.sample_received.emit(sample)
