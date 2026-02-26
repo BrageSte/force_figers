@@ -1,29 +1,95 @@
-# 4-Channel Finger Load System
+# Finger Force Analyzer (v1)
 
-Per-finger load measurement using Arduino UNO + 4× HX711 load cell amplifiers, with a live desktop UI.
+Desktop-app for 4-kanals fingerkraft (Index, Middle, Ring, Pinky) via Arduino USB/Serial.
+Bygd med PySide6 + pyqtgraph, med moderne dashboard-shell, live analyse og per-finger metrikker.
 
-## Wiring
+## Features (v1)
 
-| Channel | Finger (Right) | DOUT Pin | SCK Pin |
-|---------|----------------|----------|---------|
-| CH1     | Index          | 2        | 6       |
-| CH2     | Middle         | 3        | 7       |
-| CH3     | Ring           | 4        | 8       |
-| CH4     | Pinky          | 5        | 9       |
+- Live-plot av `Total + 4 fingre` med ring-buffer
+- Nytt profesjonelt shell:
+  - venstre navigasjon
+  - toppbar med connection-status, sample rate og recording-chip
+- Globalt `light_clean` tema med design tokens + gjenbrukbare UI-komponenter
+- Dynamisk lastfordelingsgraf (% per finger) som autoskalerer mot faktisk maks i øyeblikket
+- Visningsknapp for `Readable` (0.1) vs `Detailed` (0.001) i live kg-visning
+- Input-format: CSV og JSON
+  - CSV: `t_ms,f_index,f_middle,f_ring,f_pinky`
+  - JSON: `{"t_ms":123,"f":[x0,x1,x2,x3]}`
+- Input mode:
+  - `MODE_KG_DIRECT` (verdier tolkes som kg)
+  - `MODE_RAW` (verdier kalibreres i app: `(raw-offset)*scale`)
+- Hand toggle `Right/Left`
+  - intern lagring alltid `[Index, Middle, Ring, Pinky]`
+  - UI speiles for Left
+- Auto-segmentering av efforts med justerbare terskler
+- Analytics per effort:
+  - Peak total/per finger
+  - Time to peak
+  - RFD 0-100ms / 0-200ms (kg/s + N/s)
+  - TUT, avg hold force
+  - Finger imbalance index
+  - Load variation CV
+  - Dominant switch count
+  - Load shift rate
+  - Stabilization time
+  - Ring+Pinky share
+- Session summary/fatigue:
+  - trend i peak, best vs snitt, first->last drop
+- Historikk:
+  - sessioner lagres som JSON
+  - efforts kan eksporteres til CSV
+  - sammenligning av to sessions
+- SimulatedDataSource for utvikling/testing
+- BLE-klargjøring:
+  - source-type `BLE_UART` i UI/settings
+  - felles parser for serial/BLE payload
+  - sikker fallback-melding hvis BLE ikke er konfigurert/implementert
 
-Each HX711 module connects its **DOUT** and **SCK** to the pins above. Power the HX711 modules from the UNO's 5V and GND.
+## Project Structure
 
-## Arduino Setup
+```text
+app/
+  acquisition/
+    base.py
+    parsing.py
+    serial_source.py
+    simulated_source.py
+  calibration/
+    manager.py
+    wizard.py
+  analytics/
+    models.py
+    smoothing.py
+    segmentation.py
+    metrics.py
+    session_analyzer.py
+  persistence/
+    settings_store.py
+    session_store.py
+  ui/
+    main_window.py
+    theme.py
+    viewmodels.py
+    widgets/
+      components.py
+    tabs/
+      live_tab.py
+      test_tab.py
+      session_tab.py
+      history_tab.py
+      calibration_tab.py
+  tests/
+    test_ble_source_config.py
+    test_parser_and_settings.py
+    test_segmentation.py
+    test_rfd.py
+    test_load_shift_and_switch.py
+    test_drift_steadiness.py
+  main.py
+  run_app.sh
+```
 
-1. Install the **HX711** library by Bogdan Necula (Bogde) via Arduino Library Manager.
-2. Open `firmware/firmware.ino` in the Arduino IDE.
-3. Select board: **Arduino UNO**, select the correct port.
-4. Upload.
-
-The firmware streams CSV at 115200 baud: `ms,v1,v2,v3,v4`
-where values are either raw counts (`RAW` mode) or kilograms (`KG` mode).
-
-## Desktop App Setup (macOS)
+## Run
 
 ```bash
 cd app
@@ -33,66 +99,44 @@ pip install -r requirements.txt
 ./run_app.sh
 ```
 
-## Calibration
+## Tabs
 
-Calibrate each channel individually using a known weight:
+- `LIVE`:
+  - connect/disconnect, recording, hand toggle, tare/reset
+  - KPI cards for total + fingre
+  - dynamisk lastfordelingsgraf (autoskalert)
+  - precision-toggle for avrundet/detaljert kg-visning
+  - current/last effort panel (peak + RFD)
+- `TEST`:
+  - Max Pull / Hang test med countdown
+- `ØKTANALYSE`:
+  - efforts-tabell + detaljplot (kg og finger%)
+- `HISTORIKK`:
+  - filtrering, load session, compare sessions, CSV-export
+- `KALIBRERING & SETTINGS`:
+  - per-finger offset/scale
+  - tare + 2-stegs calibrate wizard
+  - input mode, smoothing, segmentering, stabilization-parametre
+  - preferred source + BLE config-felter (device/UUID)
 
-1. Set app to **Mode: KG**.
-2. **Tare** — remove all load from the sensors, then press **Tare**.
-3. **Apply known load** — hang a known mass (e.g. 5.00 kg) on the channel you want to calibrate.
-4. In **Calibration (KG)** panel:
-   - Select channel (1–4)
-   - Set known load in kg
-   - Press **Calibrate Channel**
-5. Press **Read Factors** to fetch calibration values and verify they look sane.
-6. Repeat for each channel.
+## Settings / Persistence
 
-Calibration factors are saved to EEPROM and persist across reboots. Tare offsets are runtime-only.
+- Settings: `app/data/settings.json`
+- Sessions: `app/data/sessions/*.json`
+- Effort CSV export: `app/data/sessions/<session_id>_efforts.csv`
 
-## Usage
+## BLE UART Contract (ESP32-ready)
 
-1. Launch the app and select your serial port, then click **Connect**.
-2. Choose **Right** or **Left** hand (Left flips the display order so Index is always the innermost finger).
-3. Press **Tare** with no load on the sensors.
-4. Default mode is **RAW** (`cnt`) to verify sensor signal quickly before calibration.
-5. Press **Mode: RAW/KG** to switch units. In RAW mode, session stats/logging are disabled.
-6. Press **Visning: 0.1 / 0.001** to switch between cleaner rounded readout (0.1 kg) and fine precision.
-7. In KG mode, a single lift starts automatically when total force ≥ 1.00 kg.
-8. The lift auto-stops when total force drops below 0.50 kg for 300 ms.
-9. Use **Nytt Løft** / **Reset Løft** for one-by-one attempts.
-10. Use **Start Økt / Stopp Økt** to track a whole workout (number of lifts + best/siste lift).
-11. Live Distribution bars use dynamic scale so the highest finger is close to the top for easier comparison.
+- Transport: BLE notify stream med newline-delimited tekstlinjer.
+- Payload-format (samme som serial):
+  - CSV: `t_ms,f_index,f_middle,f_ring,f_pinky`
+  - JSON: `{"t_ms":123456,"f":[x0,x1,x2,x3]}`
+- Legacy CSV støttes også uten `t_ms`: `f_index,f_middle,f_ring,f_pinky` (lokal fallback timestamp).
+- Anbefalt oppdateringsfrekvens: `20-50 Hz` for stabil desktop-opplevelse.
 
-## CSV Logging
+## Tests
 
-Each detected session is automatically saved to `app/logs/session_YYYYMMDD_HHMMSS.csv` with columns:
-
+```bash
+cd app
+.venv/bin/python -m pytest -q
 ```
-ms,kg1,kg2,kg3,kg4,total
-```
-
-## Serial Protocol
-
-**Firmware → App** (stream at ~50 Hz):
-```
-<millis>,<kg1>,<kg2>,<kg3>,<kg4>\n
-```
-
-**App → Firmware** (commands):
-| Command | Description |
-|---------|-------------|
-| `t` | Tare all channels (zero offsets) |
-| `c <ch> <kg>` | Calibrate channel 1–4 with known mass |
-| `p` | Print calibration debug info |
-| `m raw` | Stream raw counts (delta from tare) |
-| `m kg` | Stream calibrated kilograms |
-
-Lines starting with `#` are firmware status/debug messages and are now shown in the app calibration log.
-
-## Troubleshooting
-
-- **Port busy**: Close Arduino Serial Monitor before connecting the app.
-- **Noisy readings**: Ensure solid wiring, short leads between HX711 and load cells. Tare after the system has warmed up (~30 s).
-- **Wrong channel mapping**: Verify DOUT/SCK pin wiring matches the table above. Use `p` command to inspect per-channel values.
-- **No data in app**: Check baud rate is 115200. Try pressing Refresh to rescan ports.
-- **Negative values**: Normal due to sensor drift. Tare to reset. Negative values are allowed and displayed.
