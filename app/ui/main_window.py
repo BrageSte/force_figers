@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QStatusBar,
     QVBoxLayout,
@@ -123,8 +124,12 @@ class MainWindow(QMainWindow):
         main_col.addWidget(topbar, 0)
 
         self.stack = QStackedWidget()
-        for _name, page in self._pages:
-            self.stack.addWidget(page)
+        for name, page in self._pages:
+            if name == "LIVE":
+                self.stack.addWidget(page)
+                continue
+            wrapped = self._wrap_scroll_page(page)
+            self.stack.addWidget(wrapped)
         main_col.addWidget(self.stack, 1)
 
         host = QWidget()
@@ -132,6 +137,20 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(host, 1)
 
         self.setCentralWidget(root)
+
+    def _wrap_scroll_page(self, page: QWidget) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+
+        host = QWidget()
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(page)
+        scroll.setWidget(host)
+        return scroll
 
     def _set_page(self, index: int) -> None:
         if index < 0 or index >= len(self._pages):

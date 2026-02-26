@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pyqtgraph as pg
+from pyqtgraph.dockarea import Dock, DockArea
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
@@ -42,11 +43,11 @@ class LiveTab(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(2, 2, 2, 2)
-        root.setSpacing(10)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        top = QHBoxLayout()
-        top.setSpacing(10)
+        self.dock_area = DockArea()
+        root.addWidget(self.dock_area, 1)
 
         conn_panel = SectionPanel("Connection", "Data source and link settings")
         conn_grid = QGridLayout()
@@ -82,7 +83,7 @@ class LiveTab(QWidget):
         session_row.addWidget(self.reset_effort_btn)
         session_row.addWidget(self.reset_session_btn)
         session_panel.body.addLayout(session_row)
-        self.sample_rate_lbl = QLabel("~0.0 Hz")
+        self.sample_rate_lbl = QLabel("Sample rate: ~0.0 Hz")
         self.sample_rate_lbl.setStyleSheet("font-weight:700; color:#5c6f89;")
         session_panel.body.addWidget(self.sample_rate_lbl)
 
@@ -103,28 +104,37 @@ class LiveTab(QWidget):
         actions_grid.addWidget(self.tare_finger_btn, 1, 2)
         actions_panel.body.addLayout(actions_grid)
 
-        top.addWidget(conn_panel, 3)
-        top.addWidget(session_panel, 2)
-        top.addWidget(actions_panel, 3)
-        root.addLayout(top)
+        controls_host = QWidget()
+        controls_layout = QHBoxLayout(controls_host)
+        controls_layout.setContentsMargins(2, 2, 2, 2)
+        controls_layout.setSpacing(10)
+        controls_layout.addWidget(conn_panel, 3)
+        controls_layout.addWidget(session_panel, 2)
+        controls_layout.addWidget(actions_panel, 3)
 
-        kpi_row = QHBoxLayout()
-        kpi_row.setSpacing(8)
+        self.controls_dock = Dock("Controls (drag to move / resize)", size=(1300, 220))
+        self.controls_dock.addWidget(controls_host)
+        self.dock_area.addDock(self.controls_dock, "top")
+
+        kpi_host = QWidget()
+        kpi_layout = QHBoxLayout(kpi_host)
+        kpi_layout.setContentsMargins(2, 2, 2, 2)
+        kpi_layout.setSpacing(8)
 
         self.total_card = StatCard("Total", "0.0 kg", "Total load")
         self.total_card.set_accent("#0b84f3")
-        kpi_row.addWidget(self.total_card, 2)
+        kpi_layout.addWidget(self.total_card, 2)
 
         self.finger_cards: list[StatCard] = []
         for i in range(4):
             card = StatCard(FINGER_NAMES[i], "0.0 kg", "0.0% of total")
             card.set_accent(FINGER_COLORS[i])
             self.finger_cards.append(card)
-            kpi_row.addWidget(card, 1)
-        root.addLayout(kpi_row)
+            kpi_layout.addWidget(card, 1)
 
-        visual_row = QHBoxLayout()
-        visual_row.setSpacing(10)
+        self.kpi_dock = Dock("KPI Cards", size=(1300, 140))
+        self.kpi_dock.addWidget(kpi_host)
+        self.dock_area.addDock(self.kpi_dock, "bottom", self.controls_dock)
 
         force_panel = SectionPanel("Live Force", "Total and per-finger ring buffer")
         self.plot = pg.PlotWidget()
@@ -139,11 +149,11 @@ class LiveTab(QWidget):
             self.plot.plot([], [], pen=pg.mkPen(FINGER_COLORS[i], width=2.0))
             for i in range(4)
         ]
-        force_panel.body.addWidget(self.plot)
-        visual_row.addWidget(force_panel, 7)
+        force_panel.body.addWidget(self.plot, 1)
 
-        right_col = QVBoxLayout()
-        right_col.setSpacing(10)
+        self.force_dock = Dock("Live Plot", size=(900, 560))
+        self.force_dock.addWidget(force_panel)
+        self.dock_area.addDock(self.force_dock, "bottom", self.kpi_dock)
 
         dist_panel = SectionPanel("Load Distribution", "Percentage split per finger")
         self.dist_total_lbl = QLabel("Total: 0.0 kg")
@@ -162,8 +172,11 @@ class LiveTab(QWidget):
             bar = pg.BarGraphItem(x=[float(i)], height=[0.0], width=0.62, brush=pg.mkBrush(FINGER_COLORS[i]))
             self.dist_plot.addItem(bar)
             self.dist_bars.append(bar)
-        dist_panel.body.addWidget(self.dist_plot)
-        right_col.addWidget(dist_panel, 1)
+        dist_panel.body.addWidget(self.dist_plot, 1)
+
+        self.dist_dock = Dock("Distribution", size=(360, 290))
+        self.dist_dock.addWidget(dist_panel)
+        self.dock_area.addDock(self.dist_dock, "right", self.force_dock)
 
         effort_panel = SectionPanel("Current Effort", "Peak, timing and RFD")
         self.m_peak_total = MetricRow("Peak total", "-")
@@ -179,10 +192,10 @@ class LiveTab(QWidget):
         effort_panel.body.addWidget(self.m_rfd_100)
         effort_panel.body.addWidget(self.m_rfd_200)
         effort_panel.body.addStretch(1)
-        right_col.addWidget(effort_panel, 1)
 
-        visual_row.addLayout(right_col, 4)
-        root.addLayout(visual_row, 1)
+        self.effort_dock = Dock("Effort Metrics", size=(360, 270))
+        self.effort_dock.addWidget(effort_panel)
+        self.dock_area.addDock(self.effort_dock, "bottom", self.dist_dock)
 
     def _bind(self) -> None:
         self.refresh_ports_btn.clicked.connect(self.refresh_ports)
@@ -354,3 +367,4 @@ class LiveTab(QWidget):
             span = max(0.4, y_max - y_min)
             pad = span * 0.12
             self.plot.setYRange(y_min - pad, y_max + pad, padding=0.0)
+

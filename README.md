@@ -9,6 +9,10 @@ Bygd med PySide6 + pyqtgraph, med moderne dashboard-shell, live analyse og per-f
 - Nytt profesjonelt shell:
   - venstre navigasjon
   - toppbar med connection-status, sample rate og recording-chip
+  - automatisk scroll i tabs med mye innhold
+- LIVE er nå dock-basert:
+  - paneler kan dras/flyttes
+  - paneler kan resizes med splitter-håndtak
 - Globalt `light_clean` tema med design tokens + gjenbrukbare UI-komponenter
 - Dynamisk lastfordelingsgraf (% per finger) som autoskalerer mot faktisk maks i øyeblikket
 - Visningsknapp for `Readable` (0.1) vs `Detailed` (0.001) i live kg-visning
